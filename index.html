@@ -22,15 +22,82 @@
 
     <section id="poll-options" class="space-y-3" aria-label="Poll options"></section>
 
+    <!-- Host Admin Panel (visible only when signed in as host) -->
+    <section id="host-panel" class="hidden mt-6 pt-5 border-t border-indigo-100">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-sm font-bold text-indigo-900 uppercase tracking-wide">Host Controls</h2>
+        <div class="flex items-center gap-2">
+          <button
+            id="clear-all-btn"
+            type="button"
+            class="text-xs font-medium text-red-600 hover:text-red-800 px-2.5 py-1 rounded-md border border-red-200 hover:bg-red-50 transition"
+          >
+            Delete All
+          </button>
+          <button
+            id="host-logout-btn"
+            type="button"
+            class="text-xs font-medium text-slate-600 hover:text-slate-900 px-2.5 py-1 rounded-md border border-slate-200 hover:bg-slate-100 transition"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+
+      <div id="host-votes-list" class="space-y-2 max-h-64 overflow-y-auto pr-1"></div>
+    </section>
+
     <footer class="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
       <span id="connection-badge">Connecting...</span>
-      <span>One vote per person</span>
+      <div class="flex items-center gap-3">
+        <span>One vote per person</span>
+        <button
+          id="open-host-login-btn"
+          type="button"
+          class="text-slate-400 hover:text-indigo-600 underline transition"
+        >
+          Host
+        </button>
+      </div>
     </footer>
   </main>
 
+  <!-- Host Login Modal -->
+  <div id="host-modal" class="hidden fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50">
+    <form id="host-login-form" class="w-full max-w-sm bg-white rounded-2xl shadow-xl p-6 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-bold text-slate-900">Host Sign In</h3>
+        <button id="close-host-modal-btn" type="button" class="text-slate-400 hover:text-slate-700 text-xl leading-none">&times;</button>
+      </div>
+      <div class="space-y-3">
+        <input
+          id="host-email"
+          type="email"
+          required
+          placeholder="Host email"
+          class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+        />
+        <input
+          id="host-password"
+          type="password"
+          required
+          placeholder="Password"
+          class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+        />
+      </div>
+      <p id="host-login-error" class="hidden text-xs text-red-600"></p>
+      <button
+        type="submit"
+        class="w-full rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium py-2 transition"
+      >
+        Sign In as Host
+      </button>
+    </form>
+  </div>
+
   <div
     id="toast"
-    class="fixed bottom-4 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-sm px-4 py-2 rounded-lg shadow-md opacity-0 pointer-events-none transition-opacity duration-200"
+    class="fixed bottom-4 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-sm px-4 py-2 rounded-lg shadow-md opacity-0 pointer-events-none transition-opacity duration-200 z-50"
   ></div>
 
   <script type="module">
@@ -38,6 +105,8 @@
     import {
       getAuth,
       signInAnonymously,
+      signInWithEmailAndPassword,
+      signOut,
       onAuthStateChanged
     } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
     import {
@@ -45,6 +114,8 @@
       collection,
       doc,
       setDoc,
+      updateDoc,
+      deleteDoc,
       onSnapshot,
       serverTimestamp
     } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
@@ -79,11 +150,27 @@
     const connectionBadgeEl = document.getElementById("connection-badge");
     const toastEl = document.getElementById("toast");
 
+    const hostPanelEl = document.getElementById("host-panel");
+    const hostVotesListEl = document.getElementById("host-votes-list");
+    const openHostLoginBtn = document.getElementById("open-host-login-btn");
+    const hostModalEl = document.getElementById("host-modal");
+    const closeHostModalBtn = document.getElementById("close-host-modal-btn");
+    const hostLoginForm = document.getElementById("host-login-form");
+    const hostLoginError = document.getElementById("host-login-error");
+    const hostLogoutBtn = document.getElementById("host-logout-btn");
+    const clearAllBtn = document.getElementById("clear-all-btn");
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
     let currentUser = null;
+    let isHost = false;
     let userVotedSubject = localStorage.getItem(STORAGE_KEY) || null;
     let isSubmitting = false;
     let counts = Object.fromEntries(SUBJECTS.map((s) => [s, 0]));
     let totalVotes = 0;
+    let allVoteDocs = [];
 
     function showToast(message) {
       toastEl.textContent = message;
@@ -94,7 +181,9 @@
     function render() {
       totalVotesEl.textContent = `${totalVotes} ${totalVotes === 1 ? "vote" : "votes"}`;
 
-      if (userVotedSubject) {
+      if (isHost) {
+        statusTextEl.textContent = "Host mode active — you can edit or delete any vote below.";
+      } else if (userVotedSubject) {
         statusTextEl.textContent = `You voted for ${userVotedSubject}.`;
       } else {
         statusTextEl.textContent = "Select one subject to cast your vote.";
@@ -106,7 +195,7 @@
         const count = counts[subject] || 0;
         const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
         const isSelected = userVotedSubject === subject;
-        const isLocked = Boolean(userVotedSubject) || isSubmitting;
+        const isLocked = Boolean(userVotedSubject) || isSubmitting || isHost;
 
         const btn = document.createElement("button");
         btn.type = "button";
@@ -140,14 +229,73 @@
 
         pollOptionsEl.appendChild(btn);
       });
+
+      hostPanelEl.classList.toggle("hidden", !isHost);
+      openHostLoginBtn.classList.toggle("hidden", isHost);
+      if (isHost) renderHostList();
     }
 
-    const app = initializeApp(firebaseConfig);
-    const auth = getAuth(app);
-    const db = getFirestore(app);
+    function renderHostList() {
+      hostVotesListEl.innerHTML = "";
+
+      if (allVoteDocs.length === 0) {
+        hostVotesListEl.innerHTML = `<p class="text-xs text-slate-400 py-2">No votes recorded yet.</p>`;
+        return;
+      }
+
+      allVoteDocs.forEach((vote) => {
+        const row = document.createElement("div");
+        row.className = "flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs";
+
+        const idSpan = document.createElement("span");
+        idSpan.className = "font-mono text-slate-500 truncate max-w-[100px]";
+        idSpan.title = vote.id;
+        idSpan.textContent = vote.id.slice(0, 8) + "…";
+
+        const select = document.createElement("select");
+        select.className = "flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500";
+        SUBJECTS.forEach((subject) => {
+          const opt = document.createElement("option");
+          opt.value = subject;
+          opt.textContent = subject;
+          if (subject === vote.subject) opt.selected = true;
+          select.appendChild(opt);
+        });
+
+        select.addEventListener("change", async () => {
+          try {
+            await updateDoc(doc(db, "votes", vote.id), {
+              subject: select.value
+            });
+            showToast(`Updated vote to ${select.value}`);
+          } catch (err) {
+            showToast("Permission denied — check Firestore host email rule.");
+            select.value = vote.subject;
+          }
+        });
+
+        const deleteBtn = document.createElement("button");
+        deleteBtn.type = "button";
+        deleteBtn.textContent = "Delete";
+        deleteBtn.className = "text-red-600 hover:text-red-800 font-medium px-2 py-1 rounded hover:bg-red-50 transition";
+        deleteBtn.addEventListener("click", async () => {
+          try {
+            await deleteDoc(doc(db, "votes", vote.id));
+            showToast("Vote deleted");
+          } catch (err) {
+            showToast("Permission denied — check Firestore host email rule.");
+          }
+        });
+
+        row.appendChild(idSpan);
+        row.appendChild(select);
+        row.appendChild(deleteBtn);
+        hostVotesListEl.appendChild(row);
+      });
+    }
 
     async function handleVote(subject) {
-      if (userVotedSubject || isSubmitting || !currentUser) return;
+      if (userVotedSubject || isSubmitting || !currentUser || isHost) return;
       isSubmitting = true;
       render();
 
@@ -171,18 +319,77 @@
       }
     }
 
-    signInAnonymously(auth).catch(() => {
-      connectionBadgeEl.textContent = "Auth error";
-      statusTextEl.textContent = "Make sure Anonymous sign-in is enabled in Firebase.";
+    // Host Modal & Auth Handlers
+    openHostLoginBtn.addEventListener("click", () => {
+      hostLoginError.classList.add("hidden");
+      hostModalEl.classList.remove("hidden");
     });
+
+    closeHostModalBtn.addEventListener("click", () => {
+      hostModalEl.classList.add("hidden");
+    });
+
+    hostModalEl.addEventListener("click", (e) => {
+      if (e.target === hostModalEl) hostModalEl.classList.add("hidden");
+    });
+
+    hostLoginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hostLoginError.classList.add("hidden");
+      const email = document.getElementById("host-email").value.trim();
+      const password = document.getElementById("host-password").value;
+
+      try {
+        await signInWithEmailAndPassword(auth, email, password);
+        hostModalEl.classList.add("hidden");
+        hostLoginForm.reset();
+        showToast("Signed in as host");
+      } catch (err) {
+        hostLoginError.textContent = "Invalid host email or password.";
+        hostLoginError.classList.remove("hidden");
+      }
+    });
+
+    hostLogoutBtn.addEventListener("click", async () => {
+      await signOut(auth);
+      showToast("Signed out of host mode");
+      signInAnonymously(auth).catch(() => {});
+    });
+
+    clearAllBtn.addEventListener("click", async () => {
+      if (allVoteDocs.length === 0) return;
+      if (!confirm(`Delete all ${allVoteDocs.length} votes? This cannot be undone.`)) return;
+
+      try {
+        await Promise.all(allVoteDocs.map((v) => deleteDoc(doc(db, "votes", v.id))));
+        showToast("All votes deleted");
+      } catch (err) {
+        showToast("Permission denied — check Firestore host email rule.");
+      }
+    });
+
+    // Firebase Auth & Real-time Listener
+    let unsubscribeSnapshot = null;
 
     onAuthStateChanged(auth, (user) => {
       currentUser = user;
-      if (!user) return;
-      connectionBadgeEl.textContent = "Live";
+      if (!user) {
+        isHost = false;
+        signInAnonymously(auth).catch(() => {
+          connectionBadgeEl.textContent = "Auth error";
+          statusTextEl.textContent = "Make sure Anonymous sign-in is enabled in Firebase.";
+        });
+        return;
+      }
 
-      onSnapshot(collection(db, "votes"), (snapshot) => {
+      isHost = !user.isAnonymous && Boolean(user.email);
+      connectionBadgeEl.textContent = isHost ? "Live (Host)" : "Live";
+
+      if (unsubscribeSnapshot) unsubscribeSnapshot();
+
+      unsubscribeSnapshot = onSnapshot(collection(db, "votes"), (snapshot) => {
         const nextCounts = Object.fromEntries(SUBJECTS.map((s) => [s, 0]));
+        const nextDocs = [];
         let nextTotal = 0;
 
         snapshot.forEach((docSnap) => {
@@ -190,8 +397,9 @@
           if (SUBJECTS.includes(data.subject)) {
             nextCounts[data.subject] += 1;
             nextTotal += 1;
+            nextDocs.push({ id: docSnap.id, subject: data.subject });
           }
-          if (docSnap.id === user.uid) {
+          if (!isHost && docSnap.id === user.uid) {
             userVotedSubject = data.subject;
             localStorage.setItem(STORAGE_KEY, data.subject);
           }
@@ -199,6 +407,7 @@
 
         counts = nextCounts;
         totalVotes = nextTotal;
+        allVoteDocs = nextDocs;
         render();
       });
     });
