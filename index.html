@@ -28,11 +28,18 @@
     </footer>
   </main>
 
-  <div id="toast" class="fixed bottom-4 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-sm px-4 py-2 rounded-lg shadow-md opacity-0 pointer-events-none transition-opacity duration-200"></div>
+  <div
+    id="toast"
+    class="fixed bottom-4 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-sm px-4 py-2 rounded-lg shadow-md opacity-0 pointer-events-none transition-opacity duration-200"
+  ></div>
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
-    import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
+    import {
+      getAuth,
+      signInAnonymously,
+      onAuthStateChanged
+    } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
     import {
       getFirestore,
       collection,
@@ -42,7 +49,7 @@
       serverTimestamp
     } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
 
-    // 1. Edit your fixed list of subjects here
+    // Edit the subjects you want in your poll here
     const SUBJECTS = [
       "Mathematics",
       "Physics",
@@ -55,14 +62,14 @@
       "Economics"
     ];
 
-    // 2. Replace with your own Firebase project config before deploying to GitHub Pages
     const firebaseConfig = {
-      apiKey: "YOUR_API_KEY",
-      authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
-      projectId: "YOUR_PROJECT_ID",
-      storageBucket: "YOUR_PROJECT_ID.appspot.com",
-      messagingSenderId: "YOUR_SENDER_ID",
-      appId: "YOUR_APP_ID"
+      apiKey: "AIzaSyAyiQ7LuCXZxnTjCHL--LcGcT7Bwj5z19k",
+      authDomain: "subject-poll.firebaseapp.com",
+      projectId: "subject-poll",
+      storageBucket: "subject-poll.firebasestorage.app",
+      messagingSenderId: "197726082869",
+      appId: "1:197726082869:web:4bee3b9124f3f465eede7c",
+      measurementId: "G-W5Q5YT10GG"
     };
 
     const STORAGE_KEY = "subject_poll_voted_v1";
@@ -135,20 +142,14 @@
       });
     }
 
-    const isConfigured = !firebaseConfig.apiKey.startsWith("YOUR_");
-    let db = null;
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
 
     async function handleVote(subject) {
-      if (userVotedSubject || isSubmitting) return;
+      if (userVotedSubject || isSubmitting || !currentUser) return;
       isSubmitting = true;
       render();
-
-      if (!isConfigured || !db || !currentUser) {
-        isSubmitting = false;
-        showToast("Configure Firebase keys to enable shared voting.");
-        render();
-        return;
-      }
 
       try {
         await setDoc(doc(db, "votes", currentUser.uid), {
@@ -159,7 +160,6 @@
         localStorage.setItem(STORAGE_KEY, subject);
         showToast(`Vote recorded for ${subject}`);
       } catch (err) {
-        // Firestore rule rejects if this UID has already created a vote doc
         if (err.code === "permission-denied") {
           showToast("You have already voted.");
         } else {
@@ -171,46 +171,37 @@
       }
     }
 
-    if (!isConfigured) {
-      connectionBadgeEl.textContent = "Setup needed (add Firebase config)";
-      statusTextEl.textContent = "Add your Firebase config inside index.html to go live.";
-      render();
-    } else {
-      const app = initializeApp(firebaseConfig);
-      const auth = getAuth(app);
-      db = getFirestore(app);
+    signInAnonymously(auth).catch(() => {
+      connectionBadgeEl.textContent = "Auth error";
+      statusTextEl.textContent = "Make sure Anonymous sign-in is enabled in Firebase.";
+    });
 
-      signInAnonymously(auth).catch(() => {
-        connectionBadgeEl.textContent = "Auth error";
-      });
+    onAuthStateChanged(auth, (user) => {
+      currentUser = user;
+      if (!user) return;
+      connectionBadgeEl.textContent = "Live";
 
-      onAuthStateChanged(auth, (user) => {
-        currentUser = user;
-        if (!user) return;
-        connectionBadgeEl.textContent = "Live";
+      onSnapshot(collection(db, "votes"), (snapshot) => {
+        const nextCounts = Object.fromEntries(SUBJECTS.map((s) => [s, 0]));
+        let nextTotal = 0;
 
-        onSnapshot(collection(db, "votes"), (snapshot) => {
-          const nextCounts = Object.fromEntries(SUBJECTS.map((s) => [s, 0]));
-          let nextTotal = 0;
-
-          snapshot.forEach((docSnap) => {
-            const data = docSnap.data();
-            if (SUBJECTS.includes(data.subject)) {
-              nextCounts[data.subject] += 1;
-              nextTotal += 1;
-            }
-            if (docSnap.id === user.uid) {
-              userVotedSubject = data.subject;
-              localStorage.setItem(STORAGE_KEY, data.subject);
-            }
-          });
-
-          counts = nextCounts;
-          totalVotes = nextTotal;
-          render();
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data();
+          if (SUBJECTS.includes(data.subject)) {
+            nextCounts[data.subject] += 1;
+            nextTotal += 1;
+          }
+          if (docSnap.id === user.uid) {
+            userVotedSubject = data.subject;
+            localStorage.setItem(STORAGE_KEY, data.subject);
+          }
         });
+
+        counts = nextCounts;
+        totalVotes = nextTotal;
+        render();
       });
-    }
+    });
   </script>
 </body>
 </html>
